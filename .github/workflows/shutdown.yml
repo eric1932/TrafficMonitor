@@ -1,0 +1,76 @@
+name: TrafficMonitor shutdown regression
+on:
+  push:
+    branches: [ci/verify-session-end]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: ${{ matrix.name }}
+    runs-on: windows-2022
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Standard-x64
+            arch: x64
+            solution: TrafficMonitor.sln
+            config: Release
+            out: Bin/x64/Release
+          - name: Lite-x64
+            arch: x64
+            solution: TrafficMonitor_Lite.sln
+            config: Release (lite)
+            out: Bin/x64/Release (lite)
+          - name: Lite-x86
+            arch: x86
+            solution: TrafficMonitor_Lite.sln
+            config: Release (lite)
+            out: Bin/Release (lite)
+          - name: Baseline-x64
+            arch: x64
+            solution: TrafficMonitor.sln
+            config: Release
+            out: Bin/x64/Release
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Locate Visual Studio 2022
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -version '[17.0,18.0)' -products '*' -requires Microsoft.Component.MSBuild -property installationPath
+          if (!$vs) { throw 'Visual Studio 2022 not found' }
+          "DEV_CMD=$vs\Common7\Tools\VsDevCmd.bat" >> $env:GITHUB_ENV
+      - name: Compare handler bodies with V1.86 and upstream
+        if: matrix.name != 'Baseline-x64'
+        shell: cmd
+        run: |
+          call "%DEV_CMD%" -no_logo -host_arch=x64 -arch=${{ matrix.arch }} || exit /b 1
+          python -X utf8 tests/test_shutdown_handlers.py
+      - name: Restore unpatched sources for the control build
+        if: matrix.name == 'Baseline-x64'
+        run: git restore --source=930f17533d6098989ebad62f210aa97d75ef174b -- TrafficMonitor
+      - name: Build TrafficMonitor with MFC
+        shell: cmd
+        run: |
+          call "%DEV_CMD%" -no_logo -host_arch=x64 -arch=${{ matrix.arch }} || exit /b 1
+          msbuild ${{ matrix.solution }} /m:2 /v:minimal /p:Configuration="${{ matrix.config }}" /p:Platform=${{ matrix.arch }} /p:PlatformToolset=v143
+      - name: Test the built executable on the runner
+        shell: pwsh
+        run: python -X utf8 tests/test_shutdown_window.py "${{ matrix.out }}" "${{ matrix.name }}"
+      - name: Keep the tested binaries
+        if: matrix.name != 'Baseline-x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: TrafficMonitor-${{ matrix.name }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            ${{ matrix.out }}/TrafficMonitor.exe
+            ${{ matrix.out }}/*.dll
